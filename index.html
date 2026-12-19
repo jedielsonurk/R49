@@ -597,6 +597,20 @@
         </div>
     </div>
 
+    <div class="modal" id="modal-lote">
+        <div class="modal-content" style="max-width:520px;">
+            <h3>Lançar Pagamentos Antigos (Lote)</h3><br>
+            <div style="font-size:0.8rem; color:var(--text-muted); margin-bottom:0.75rem;">Uma linha por pagamento: <strong>data valor</strong>. Ex.: 16/10/2026 800,00. O lucro de cada pagamento entra na própria data. Opcional: 3ª coluna com outra data de lucro (ex.: 16/10/2026 800,00 31/10/2026).</div>
+            <textarea id="lote-texto" rows="9" placeholder="16/10/2026 800,00&#10;23/10/2026 1000,00"></textarea>
+            <label style="display:flex; align-items:center; gap:0.5rem; margin-top:0.75rem;"><input type="checkbox" id="lote-caixa" checked style="width:auto;"> Somar esses valores no caixa</label>
+            <input type="hidden" id="lote-cli-id"><input type="hidden" id="lote-emp-id">
+            <div class="modal-buttons">
+                <button class="btn secondary" id="modal-lote-cancelar">Cancelar</button>
+                <button class="btn good" id="modal-lote-salvar">Lançar</button>
+            </div>
+        </div>
+    </div>
+
     <div id="toast-container"></div>
 
     <script>
@@ -986,8 +1000,9 @@
                 document.getElementById('nav-btn-clientes').click();
             });
 
-            function registrarTransacao(tipo, valor, desc) {
-                state.transacoes.unshift({ tipo, valor, data: new Date().toISOString(), descricao: desc });
+            function registrarTransacao(tipo, valor, desc, dataISO) {
+                const dataTx = dataISO ? new Date(dataISO + 'T12:00:00').toISOString() : new Date().toISOString();
+                state.transacoes.unshift({ tipo, valor, data: dataTx, descricao: desc });
             }
 
             document.getElementById('btn-injetar-caixa').addEventListener('click', function() {
@@ -1064,9 +1079,22 @@
                 if (saldoTotal <= 0) return showToast("Dívida já quitada", "error");
                 if (val > saldoTotal) { val = saldoTotal; }
 
+                // R50: data do pagamento e data em que o lucro entra
+                const hojeISO = hojeLocalISO();
+                const dataPagInp = document.getElementById(`abate-data-${empId}`);
+                const dataPag = (dataPagInp && dataPagInp.value) ? dataPagInp.value : hojeISO;
+                const modoLucroEl = document.getElementById(`abate-lucro-modo-${empId}`);
+                const modoLucro = modoLucroEl ? modoLucroEl.value : 'pagamento';
+                let dataLucro = dataPag;
+                if (modoLucro === 'outra') {
+                    const dataLucroInp = document.getElementById(`abate-lucro-data-${empId}`);
+                    if (!dataLucroInp || !dataLucroInp.value) return showToast("Escolha a data em que o lucro deve entrar.", "error");
+                    dataLucro = dataLucroInp.value;
+                }
+
                 let rest = val;
                 state.caixa += val;
-                registrarTransacao('recebimento', val, `Recebimento Parcela - ${cli.nome}`);
+                registrarTransacao('recebimento', val, `Recebimento Parcela - ${cli.nome}`, dataPag === hojeISO ? undefined : dataPag);
 
                 let sorted = [...emp.parcelas].sort((a,b) => parseInputDate(a.dataVencimento) - parseInputDate(b.dataVencimento));
                 for (let p of sorted) {
@@ -1076,7 +1104,7 @@
                         let appl = Math.min(rest, sP);
                         p.pago = parseFloat((p.pago + appl).toFixed(2));
                         rest = parseFloat((rest - appl).toFixed(2));
-                        p.historico.push({ valor: appl, data: new Date().toISOString().split('T')[0], obs: "Pagamento recebido" });
+                        p.historico.push({ valor: appl, data: dataPag, dataLucro: dataLucro, obs: "Pagamento recebido" });
                         atualizarStatusParcela(p);
                     }
                 }
@@ -1084,6 +1112,91 @@
                 salvarDados();
                 showToast("Pagamento abatido com sucesso!", "success");
             };
+
+            // ===== R50: lançamento de pagamentos antigos em lote =====
+            function hojeLocalISO() { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; }
+            function parseDataFlex(str) {
+                const s = String(str).trim();
+                let y, mo, d;
+                let m = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})$/);
+                if (m) { d = +m[1]; mo = +m[2]; y = +m[3]; if (y < 100) y += 2000; }
+                else {
+                    m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+                    if (!m) return null;
+                    y = +m[1]; mo = +m[2]; d = +m[3];
+                }
+                const t = new Date(y, mo - 1, d, 12, 0, 0);
+                if (t.getFullYear() !== y || t.getMonth() !== mo - 1 || t.getDate() !== d) return null;
+                return `${y}-${String(mo).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+            }
+            function parseValorBR(str) {
+                let s = String(str).replace(/R\$/gi, '').replace(/\s/g, '');
+                if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
+                else if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
+                const v = parseFloat(s);
+                return isNaN(v) ? null : v;
+            }
+            window.abrirLote = function(cliId, empId) {
+                document.getElementById('lote-cli-id').value = cliId;
+                document.getElementById('lote-emp-id').value = empId;
+                document.getElementById('lote-texto').value = '';
+                document.getElementById('lote-caixa').checked = true;
+                document.getElementById('modal-lote').style.display = 'flex';
+            };
+            document.getElementById('modal-lote-cancelar').addEventListener('click', () => document.getElementById('modal-lote').style.display = 'none');
+            document.getElementById('modal-lote-salvar').addEventListener('click', function() {
+                const cli = state.clientes.find(c => c.id === document.getElementById('lote-cli-id').value);
+                if (!cli) return;
+                const emp = cli.emprestimos.find(e => e.id === document.getElementById('lote-emp-id').value);
+                if (!emp) return;
+                const somarCaixa = document.getElementById('lote-caixa').checked;
+                const linhas = document.getElementById('lote-texto').value.split('\n').map(l => l.trim()).filter(l => l);
+                if (!linhas.length) return showToast("Digite ao menos um pagamento.", "error");
+
+                let pagamentos = [];
+                for (let i = 0; i < linhas.length; i++) {
+                    const partes = linhas[i].replace(/R\$\s*/gi, '').split(/[\s;]+/).filter(x => x);
+                    const dataPag = partes[0] ? parseDataFlex(partes[0]) : null;
+                    const valor = partes[1] ? parseValorBR(partes[1]) : null;
+                    const dataLucro = partes[2] ? parseDataFlex(partes[2]) : dataPag;
+                    if (!dataPag || !valor || valor <= 0 || !dataLucro) {
+                        return showToast(`Linha ${i + 1} inválida: "${linhas[i]}". Use: data valor (ex.: 16/10/2026 800,00). Nada foi lançado.`, "error");
+                    }
+                    pagamentos.push({ dataPag, valor, dataLucro });
+                }
+                pagamentos.sort((a, b) => parseInputDate(a.dataPag) - parseInputDate(b.dataPag));
+
+                const saldoTotal = parseFloat(emp.parcelas.reduce((acc, p) => acc + (p.valor - p.pago), 0).toFixed(2));
+                const totalLote = parseFloat(pagamentos.reduce((acc, x) => acc + x.valor, 0).toFixed(2));
+                if (totalLote > saldoTotal + 0.01) {
+                    return showToast(`O total do lote (${formatReal(totalLote)}) é maior que o saldo devedor do contrato (${formatReal(saldoTotal)}). Nada foi lançado.`, "error");
+                }
+
+                const hojeISO = hojeLocalISO();
+                const sorted = [...emp.parcelas].sort((a, b) => parseInputDate(a.dataVencimento) - parseInputDate(b.dataVencimento));
+                pagamentos.forEach(pg => {
+                    let rest = pg.valor;
+                    if (somarCaixa) {
+                        state.caixa += pg.valor;
+                        registrarTransacao('recebimento', pg.valor, `Recebimento Parcela - ${cli.nome}`, pg.dataPag === hojeISO ? undefined : pg.dataPag);
+                    }
+                    for (let p of sorted) {
+                        if (rest <= 0) break;
+                        const sP = parseFloat((p.valor - p.pago).toFixed(2));
+                        if (sP > 0) {
+                            const appl = Math.min(rest, sP);
+                            p.pago = parseFloat((p.pago + appl).toFixed(2));
+                            rest = parseFloat((rest - appl).toFixed(2));
+                            p.historico.push({ valor: appl, data: pg.dataPag, dataLucro: pg.dataLucro, obs: "Pagamento recebido (lote)" });
+                            atualizarStatusParcela(p);
+                        }
+                    }
+                });
+
+                document.getElementById('modal-lote').style.display = 'none';
+                salvarDados();
+                showToast(`${pagamentos.length} pagamento(s) lançado(s): ${formatReal(totalLote)}.`, "success");
+            });
 
             window.aplicarJurosEmp = function(cliId, empId) {
                 const taxInput = document.getElementById(`juros-taxa-${empId}`);
@@ -1485,7 +1598,7 @@
 
                             // Calcula o lucro (juros) de cada pagamento em ordem cronológica, acumulando
                             // corretamente o quanto já havia sido pago antes de cada registro do histórico.
-                            // O lucro é atribuído ao mês/data de VENCIMENTO da parcela, não à data em que
+                            // R50: o lucro usa h.dataLucro quando existe; registros antigos (sem dataLucro) seguem no VENCIMENTO da parcela. Texto original: não à data em que
                             // o pagamento foi lançado no sistema — isso evita que lançamentos feitos hoje
                             // para parcelas antigas "empurrem" o lucro para o mês atual.
                             let historicoOrdenado = [...(p.historico || [])].sort((a,b) => parseInputDate(a.data) - parseInputDate(b.data));
@@ -1501,11 +1614,12 @@
                                 acumuladoAntes = acumuladoDepois;
 
                                 if(lucroNessePagamento > 0 && h.tipo !== 'perda') {
-                                    let dRef = parseInputDate(p.dataVencimento);
+                                    let dataLucroRef = h.dataLucro || p.dataVencimento;
+                                    let dRef = parseInputDate(dataLucroRef);
                                     if(dRef >= d7) lucSem += lucroNessePagamento; 
                                     if(dRef >= initM) lucMes += lucroNessePagamento;
                                     
-                                    let mesAno = p.dataVencimento.substring(0,7);
+                                    let mesAno = dataLucroRef.substring(0,7);
                                     if(!bAgr[mesAno]) bAgr[mesAno] = { total: 0, itens: [] };
                                     bAgr[mesAno].total += lucroNessePagamento;
                                     bAgr[mesAno].itens.push({ cliente: cli.nome, parcela: p.numero, vencimento: p.dataVencimento, dataPagamento: h.data, juro: lucroNessePagamento });
@@ -1544,7 +1658,19 @@
                                         <label style="margin:0; font-size:0.7rem;">Data do pagamento</label>
                                         <input type="text" readonly class="campo-data-custom" placeholder="Toque para escolher" id="abate-data-${emp.id}" style="padding:0.4rem; font-size:0.85rem;">
                                     </div>
+                                    <div style="display:flex; flex-direction:column; gap:0.2rem;">
+                                        <label style="margin:0; font-size:0.7rem;">Lucro entra em</label>
+                                        <select id="abate-lucro-modo-${emp.id}" style="padding:0.4rem; font-size:0.85rem;" onchange="document.getElementById('abate-lucro-wrap-${emp.id}').style.display = this.value === 'outra' ? 'flex' : 'none';">
+                                            <option value="pagamento">Data do pagamento</option>
+                                            <option value="outra">Outra data...</option>
+                                        </select>
+                                    </div>
+                                    <div id="abate-lucro-wrap-${emp.id}" style="display:none; flex-direction:column; gap:0.2rem;">
+                                        <label style="margin:0; font-size:0.7rem;">Data do lucro</label>
+                                        <input type="text" readonly class="campo-data-custom" placeholder="Toque para escolher" id="abate-lucro-data-${emp.id}" style="padding:0.4rem; font-size:0.85rem;">
+                                    </div>
                                     <button class="btn good small" onclick="aplicarAbate('${cli.id}', '${emp.id}')">💰 Receber / Abater</button>
+                                    <button class="btn secondary small" onclick="abrirLote('${cli.id}', '${emp.id}')">📋 Pagamentos antigos (lote)</button>
                                     
                                     <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.5rem; margin-left:auto; border-left:1px solid var(--border-color); padding-left:1rem;">
                                         <div style="display:flex; flex-direction:column; gap:0.2rem;">
@@ -1843,4 +1969,3 @@
     </script>
 </body>
 </html>
-
